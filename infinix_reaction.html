@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Infinix Reaction</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#101018; color:white; font-family:system-ui,Arial,sans-serif; text-align:center; }
+  header { padding:18px 12px 8px; }
+  h1 { margin:0; font-size:25px; }
+  p { color:#c9c9d4; margin:8px 14px 16px; font-size:14px; }
+  #stage { position:relative; width:min(100vw,600px); margin:0 auto; overflow:hidden; background:#222; aspect-ratio:3/4; }
+  video, canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+  #overlay { pointer-events:none; }
+  #reaction { position:absolute; left:50%; top:43%; transform:translate(-50%,-50%) scale(.3); font-size:clamp(80px,24vw,150px); opacity:0; pointer-events:none; filter:drop-shadow(0 5px 12px #ff1744aa); }
+  #reaction.show { animation:pop 1.15s ease-out forwards; }
+  @keyframes pop { 0%{opacity:0;transform:translate(-50%,-50%) scale(.2)} 25%{opacity:1;transform:translate(-50%,-50%) scale(1.18)} 55%{opacity:1;transform:translate(-50%,-50%) scale(1)} 100%{opacity:0;transform:translate(-50%,-65%) scale(.9)} }
+  .controls { padding:16px; }
+  button { border:0; border-radius:999px; padding:13px 24px; margin:4px; font-size:16px; font-weight:700; background:#ff3158; color:white; }
+  button:disabled { opacity:.45; }
+  #status { min-height:24px; color:#ffe0e6; font-size:14px; }
+  small { display:block; color:#9e9eaa; padding:0 20px 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>❤️ Infinix Reaction</h1>
+  <p>Arahkan kamera ke kedua tangan. Coba bentuk simbol hati dengan kedua tangan.</p>
+</header>
+<div id="stage">
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+  <div id="reaction">❤️</div>
+</div>
+<div class="controls">
+  <button id="start">Buka Kamera</button>
+  <button id="stop" disabled>Matikan</button>
+  <div id="status">Tekan “Buka Kamera” lalu izinkan akses kamera.</div>
+</div>
+<small>Kamera diproses di browser pada perangkat ini. Pastikan halaman dibuka melalui HTTPS dan beri izin kamera.</small>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const video = document.getElementById("cam");
+const canvas = document.getElementById("overlay");
+const ctx = canvas.getContext("2d");
+const startBtn = document.getElementById("start");
+const stopBtn = document.getElementById("stop");
+const statusEl = document.getElementById("status");
+const reaction = document.getElementById("reaction");
+
+let stream = null;
+let landmarker = null;
+let running = false;
+let lastVideoTime = -1;
+let hitFrames = 0;
+let lastPop = 0;
+
+function distance(a,b) {
+  return Math.hypot(a.x-b.x, a.y-b.y);
+}
+function showHeart() {
+  const now = Date.now();
+  if (now - lastPop < 1300) return;
+  lastPop = now;
+  reaction.classList.remove("show");
+  void reaction.offsetWidth;
+  reaction.classList.add("show");
+}
+
+async function startCamera() {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = "Menyiapkan pendeteksi tangan…";
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+    );
+    landmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        delegate: "CPU"
+      },
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.55,
+      minHandPresenceConfidence: 0.55,
+      minTrackingConfidence: 0.55
+    });
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: "user", width: {ideal: 640}, height: {ideal: 480} }
+    });
+    video.srcObject = stream;
+    await video.play();
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    running = true;
+    stopBtn.disabled = false;
+    statusEl.textContent = "Kamera aktif. Bentuk hati dengan kedua tangan ❤️";
+    requestAnimationFrame(loop);
+  } catch (err) {
+    console.error(err);
+    statusEl.textContent = "Gagal membuka kamera/model. Izinkan kamera dan pastikan internet aktif, lalu coba lagi.";
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  }
+}
+
+function loop() {
+  if (!running) return;
+  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    const result = landmarker.detectForVideo(video, performance.now());
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const hands = result.landmarks || [];
+    let heartGesture = false;
+
+    if (hands.length >= 2) {
+      const h1 = hands[0], h2 = hands[1];
+      // Ujung telunjuk (8) dan ibu jari (4) dari kedua tangan
+      const indexGap = distance(h1[8], h2[8]);
+      const thumbGap = distance(h1[4], h2[4]);
+      const centerGap = distance(h1[8], h1[4]) + distance(h2[8], h2[4]);
+      // Ambang dibuat longgar agar bisa diuji pada berbagai jarak kamera.
+      heartGesture = indexGap < 0.22 && thumbGap < 0.25 && centerGap < 0.75;
+    }
+
+    if (heartGesture) {
+      hitFrames++;
+      statusEl.textContent = "Gestur hati terdeteksi…";
+      if (hitFrames >= 4) showHeart();
+    } else {
+      hitFrames = 0;
+      statusEl.textContent = hands.length ? "Tangan terdeteksi. Coba rapatkan ujung jari membentuk hati." : "Arahkan kedua tangan ke kamera.";
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+function stopCamera() {
+  running = false;
+  if (stream) stream.getTracks().forEach(track => track.stop());
+  stream = null;
+  video.srcObject = null;
+  if (landmarker) { landmarker.close(); landmarker = null; }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  statusEl.textContent = "Kamera dimatikan.";
+}
+
+startBtn.addEventListener("click", startCamera);
+stopBtn.addEventListener("click", stopCamera);
+</script>
+</body>
+</html>
